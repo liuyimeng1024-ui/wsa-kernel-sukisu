@@ -121,20 +121,38 @@ jobs:
           grep -E '^CONFIG_(KSU|KSU_MANUAL_SU|KPROBES|KRETPROBES|EXT4_FS)=' .config
           grep -q '^CONFIG_KSU=y' .config || { echo "::error::CONFIG_KSU missing"; exit 1; }
 
-      # 不要传 LOCALVERSION: WSA 的 EXTRAVERSION 已经带 -windows-subsystem-for-android-20220906
+      # drivers/kernelsu 里 #include "objsec.h" 需要 security/selinux/flask.h,
+      # 但那个头是 security/ 编译时才生成的, 而 drivers/ 在 make 里可能先跑到.
+      # 所以先不带 KSU 编一遍把 flask.h 等生成出来, 再打开 KSU 增量重编.
       - name: Build bzImage
         run: |
           cd src
           JOBS=$(nproc)
-          # 先单独编 security/, 让 genheaders 生成 security/selinux/flask.h;
-          # 否则 drivers/kernelsu 里的 SELinux 头文件会找不到 flask.h
-          if [ "${{ inputs.toolchain }}" = "clang" ]; then
-            make ARCH=x86_64 LLVM=1 -j"$JOBS" security/ || true
-            make ARCH=x86_64 LLVM=1 -j"$JOBS" bzImage
-          else
-            make ARCH=x86_64 -j"$JOBS" security/ || true
-            make ARCH=x86_64 -j"$JOBS" bzImage
-          fi
+          MAKE="make ARCH=x86_64 LLVM=1 -j$JOBS"
+          if [ "${{ inputs.toolchain }}" = "gcc" ]; then MAKE="make ARCH=x86_64 -j$JOBS"; fi
+
+          # 先把 config 同步好, 避免 make 中途再进交互式 kconfig
+          $MAKE syncconfig </dev/null || true
+          grep -q '^CONFIG_KSU=y' .config || echo 'CONFIG_KSU=y' >> .config
+
+          echo "=== bootstrap build (KSU off, 生成 flask.h / av_permissions.h)"
+          python3 - <<'EOF'
+          p = 'drivers/Makefile'
+          s = open(p).read()
+          s = s.replace('obj-$(CONFIG_KSU) += kernelsu/', '# BOOTSTRAP-DISABLED obj-$(CONFIG_KSU) += kernelsu/')
+          open(p, 'w').write(s)
+          EOF
+          $MAKE bzImage
+
+          echo "=== final build (KSU on)"
+          python3 - <<'EOF'
+          p = 'drivers/Makefile'
+          s = open(p).read()
+          s = s.replace('# BOOTSTRAP-DISABLED obj-$(CONFIG_KSU) += kernelsu/', 'obj-$(CONFIG_KSU) += kernelsu/')
+          open(p, 'w').write(s)
+          EOF
+          grep -n kernelsu drivers/Makefile
+          $MAKE bzImage
           echo "kernel.release = $(cat include/config/kernel.release)"
           ls -l arch/x86/boot/bzImage
 
