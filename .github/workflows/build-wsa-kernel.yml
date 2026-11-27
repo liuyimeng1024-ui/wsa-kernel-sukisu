@@ -1,8 +1,8 @@
 name: build-wsa-sukisu
 
 # 编译一个内置 SukiSU Nova 的 WSA (Windows Subsystem for Android) x86_64 内核
-# 源: microsoft/WSA-Linux-Kernel, 标签 android-lts/latte/5.10.117.2
-#     == 目标机器上 WSA 2211.40000.10.0 的 5.10.117-windows-subsystem-for-android-20220906
+# 源: microsoft/WSA-Linux-Kernel 标签 android-lts/latte/5.10.117.2
+#     == 目标机器 WSA 2211.40000.10.0 的 5.10.117-windows-subsystem-for-android-20220906
 on:
   workflow_dispatch:
     inputs:
@@ -57,23 +57,7 @@ jobs:
           git log -1 --oneline
           head -4 Makefile
 
-      - name: Apply config
-        run: |
-          cd src
-          cp ../wsa-kernel/wsa.config .config
-          # 保持和原内核一致的版本串, 避免 WSA 初始化逻辑因 uname 变化出问题
-          ./scripts/config --file .config \
-            --set-str LOCALVERSION "-windows-subsystem-for-android-20220906"
-          ./scripts/config --file .config \
-            -e KSU -e KSU_MANUAL_SU \
-            -e KPROBES -e KRETPROBES -e EXT4_FS -e MODULES -e KALLSYMS
-          # 原内核是 clang + LTO_NONE, 这里再兜一层, 防 gcc 编不过
-          ./scripts/config --file .config \
-            -d LTO_CLANG -d LTO_CLANG_THIN -d LTO_CLANG_FULL \
-            -d CFI_CLANG -d CFI_PERMISSIVE -d DEBUG_INFO -d DEBUG_INFO_BTF || true
-          make ARCH=x86_64 olddefconfig
-          grep -E '^CONFIG_(KSU|KSU_MANUAL_SU|KPROBES|KRETPROBES|EXT4_FS|LOCALVERSION)=' .config
-
+      # 必须在写 .config 之前集成, 否则 Kconfig 里还没有 KSU 这个符号
       - name: Integrate SukiSU Nova
         run: |
           cd src
@@ -91,18 +75,40 @@ jobs:
             grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
               echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
           fi
-          ls -l drivers/kernelsu | head -5
+          ls -l drivers/kernelsu/Kconfig
           grep -n kernelsu drivers/Makefile drivers/Kconfig
 
+      - name: Apply config
+        run: |
+          cd src
+          cp ../wsa-kernel/wsa.config .config
+          ./scripts/config --file .config \
+            -e KSU -e KSU_MANUAL_SU \
+            -e KPROBES -e KRETPROBES -e EXT4_FS -e MODULES -e KALLSYMS || true
+          # 兜底: 直接写进 .config, 不依赖 scripts/config 的符号解析
+          grep -q '^CONFIG_KSU=' .config || echo 'CONFIG_KSU=y' >> .config
+          grep -q '^CONFIG_KSU_MANUAL_SU=' .config || echo 'CONFIG_KSU_MANUAL_SU=y' >> .config
+          ./scripts/config --file .config \
+            -d LTO_CLANG -d LTO_CLANG_THIN -d LTO_CLANG_FULL \
+            -d CFI_CLANG -d CFI_PERMISSIVE -d DEBUG_INFO -d DEBUG_INFO_BTF || true
+          yes "" | make ARCH=x86_64 olddefconfig
+          echo "--- 关键配置"
+          grep -E '^CONFIG_(KSU|KSU_MANUAL_SU|KPROBES|KRETPROBES|EXT4_FS)=' .config
+          grep -q '^CONFIG_KSU=y' .config || { echo "::error::CONFIG_KSU 没有进内核"; exit 1; }
+
+      # 版本串必须 <=64 字符: 用 make 变量钉死 LOCALVERSION, 避免 setlocalversion
+      # 往 -windows-subsystem-for-android-20220906 后面再拼 -g<sha>-dirty
       - name: Build bzImage
         run: |
           cd src
           JOBS=$(nproc)
+          LV=-windows-subsystem-for-android-20220906
           if [ "${{ inputs.toolchain }}" = "clang" ]; then
-            make ARCH=x86_64 LLVM=1 -j"$JOBS" bzImage
+            make ARCH=x86_64 LLVM=1 LOCALVERSION="$LV" -j"$JOBS" bzImage
           else
-            make ARCH=x86_64 -j"$JOBS" bzImage
+            make ARCH=x86_64 LOCALVERSION="$LV" -j"$JOBS" bzImage
           fi
+          cat include/config/kernel.release
           ls -l arch/x86/boot/bzImage
 
       - name: Package
@@ -110,6 +116,7 @@ jobs:
           mkdir -p out
           cp src/arch/x86/boot/bzImage out/kernel
           cp src/.config out/kernel.config.txt
+          cat src/include/config/kernel.release > out/kernel.release.txt
           printf 'tag=%s\ntoolchain=%s\nsukisu=%s\n' \
             "${{ inputs.wsa_tag }}" "${{ inputs.toolchain }}" "${{ inputs.sukisu_branch }}" > out/BUILD.txt
           sha256sum out/kernel | tee out/kernel.sha256
