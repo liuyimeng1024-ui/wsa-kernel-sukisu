@@ -7,15 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       wsa_tag:
-        description: "WSA 内核源码标签"
+        description: "WSA kernel source tag"
         default: "android-lts/latte/5.10.117.2"
         required: true
       sukisu_branch:
-        description: "SukiSU Nova 分支 (main = kprobes hook)"
+        description: "SukiSU Nova branch (main = kprobes hook)"
         default: "main"
         required: true
       toolchain:
-        description: "编译器"
+        description: "compiler"
         type: choice
         options: [clang, gcc]
         default: clang
@@ -55,7 +55,7 @@ jobs:
             https://github.com/microsoft/WSA-Linux-Kernel.git src
           cd src
           git log -1 --oneline
-          head -4 Makefile
+          head -5 Makefile
 
       # 必须在写 .config 之前集成, 否则 Kconfig 里还没有 KSU 这个符号
       - name: Integrate SukiSU Nova
@@ -67,7 +67,7 @@ jobs:
             | bash -s "${{ inputs.sukisu_branch }}"
           set -e
           if [ ! -e drivers/kernelsu/Kconfig ]; then
-            echo "::warning::setup.sh 失败, 走手工集成"
+            echo "::warning::setup.sh failed, doing manual integration"
             git clone --depth=1 -b "${{ inputs.sukisu_branch }}" \
               https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git KernelSU
             ln -sfn "$PWD/KernelSU/kernel" drivers/kernelsu
@@ -81,6 +81,9 @@ jobs:
       - name: Apply config
         run: |
           cd src
+          # 关键: 删掉 .git。否则 scripts/setlocalversion 会往 EXTRAVERSION 后面
+          # 再拼 -g<sha>-dirty, 版本串超过 64 字符直接编译失败
+          rm -rf .git
           cp ../wsa-kernel/wsa.config .config
           ./scripts/config --file .config \
             -e KSU -e KSU_MANUAL_SU \
@@ -92,23 +95,21 @@ jobs:
             -d LTO_CLANG -d LTO_CLANG_THIN -d LTO_CLANG_FULL \
             -d CFI_CLANG -d CFI_PERMISSIVE -d DEBUG_INFO -d DEBUG_INFO_BTF || true
           yes "" | make ARCH=x86_64 olddefconfig
-          echo "--- 关键配置"
+          echo "--- key configs"
           grep -E '^CONFIG_(KSU|KSU_MANUAL_SU|KPROBES|KRETPROBES|EXT4_FS)=' .config
-          grep -q '^CONFIG_KSU=y' .config || { echo "::error::CONFIG_KSU 没有进内核"; exit 1; }
+          grep -q '^CONFIG_KSU=y' .config || { echo "::error::CONFIG_KSU missing"; exit 1; }
 
-      # 版本串必须 <=64 字符: 用 make 变量钉死 LOCALVERSION, 避免 setlocalversion
-      # 往 -windows-subsystem-for-android-20220906 后面再拼 -g<sha>-dirty
+      # 不要传 LOCALVERSION: WSA 的 EXTRAVERSION 已经带 -windows-subsystem-for-android-20220906
       - name: Build bzImage
         run: |
           cd src
           JOBS=$(nproc)
-          LV=-windows-subsystem-for-android-20220906
           if [ "${{ inputs.toolchain }}" = "clang" ]; then
-            make ARCH=x86_64 LLVM=1 LOCALVERSION="$LV" -j"$JOBS" bzImage
+            make ARCH=x86_64 LLVM=1 -j"$JOBS" bzImage
           else
-            make ARCH=x86_64 LOCALVERSION="$LV" -j"$JOBS" bzImage
+            make ARCH=x86_64 -j"$JOBS" bzImage
           fi
-          cat include/config/kernel.release
+          echo "kernel.release = $(cat include/config/kernel.release)"
           ls -l arch/x86/boot/bzImage
 
       - name: Package
