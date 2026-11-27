@@ -1,18 +1,22 @@
-name: build-wsa-sukisu
+﻿name: build-wsa-sukisu
 
-# 编译 WSA (Windows Subsystem for Android) 的 x86_64 内核, 可选内置 SukiSU Nova
-# 源: microsoft/WSA-Linux-Kernel 标签 android-lts/latte/5.10.117.2
-#     == 目标机器 WSA 2211.40000.10.0 的 5.10.117-windows-subsystem-for-android-20220906
+# 缂栬瘧 WSA (Windows Subsystem for Android) 鐨?x86_64 鍐呮牳, 鍙€夊唴缃?SukiSU Nova
+# 婧? microsoft/WSA-Linux-Kernel 鏍囩 android-lts/latte/5.10.117.2
+#     == 鐩爣鏈哄櫒 WSA 2211.40000.10.0 鐨?5.10.117-windows-subsystem-for-android-20220906
 on:
   workflow_dispatch:
     inputs:
       wsa_tag:
         description: "WSA kernel source tag"
-        default: "android-lts/latte/5.10.117.2"
+        default: "android-lts/latte-2/5.15.104.4"
         required: true
       sukisu_branch:
         description: "SukiSU Nova branch (main = kprobes hook)"
         default: "main"
+        required: true
+      config_file:
+        description: "kernel config file in repo"
+        default: "wsa-kernel/wsa-5.15.104.config"
         required: true
       ksu_enabled:
         description: "integrate SukiSU (false = baseline build, for A/B test)"
@@ -61,7 +65,7 @@ jobs:
           git log -1 --oneline
           head -5 Makefile
 
-      # 必须在写 .config 之前集成, 否则 Kconfig 里还没有 KSU 这个符号
+      # 蹇呴』鍦ㄥ啓 .config 涔嬪墠闆嗘垚, 鍚﹀垯 Kconfig 閲岃繕娌℃湁 KSU 杩欎釜绗﹀彿
       - name: Integrate SukiSU Nova
         if: inputs.ksu_enabled
         run: |
@@ -83,7 +87,7 @@ jobs:
           ls -l drivers/kernelsu/Kconfig
           grep -n kernelsu drivers/Makefile drivers/Kconfig
 
-      # 5.10 的 tracepoint 宏没有 register_trace_prio_* 变体, 换成普通版
+      # 5.10 鐨?tracepoint 瀹忔病鏈?register_trace_prio_* 鍙樹綋, 鎹㈡垚鏅€氱増
       - name: Patch SukiSU for 5.10
         if: inputs.ksu_enabled
         run: |
@@ -94,12 +98,12 @@ jobs:
       - name: Apply config
         run: |
           cd src
-          # 关键: 删掉 .git。否则 scripts/setlocalversion 会往 EXTRAVERSION 后面
-          # 再拼 -g<sha>-dirty, 版本串超过 64 字符直接编译失败
+          # 鍏抽敭: 鍒犳帀 .git銆傚惁鍒?scripts/setlocalversion 浼氬線 EXTRAVERSION 鍚庨潰
+          # 鍐嶆嫾 -g<sha>-dirty, 鐗堟湰涓茶秴杩?64 瀛楃鐩存帴缂栬瘧澶辫触
           rm -rf .git
-          cp ../wsa-kernel/wsa.config .config
-          # 必须清掉 BOM 和 CRLF: 否则 kconfig 每行都报 unexpected data,
-          # 所有符号变成 NEW, 默认值把 SELinux/WSA 驱动全关掉, 编出来的内核也起不来
+          cp "../${{ inputs.config_file }}" .config
+          # 蹇呴』娓呮帀 BOM 鍜?CRLF: 鍚﹀垯 kconfig 姣忚閮芥姤 unexpected data,
+          # 鎵€鏈夌鍙峰彉鎴?NEW, 榛樿鍊兼妸 SELinux/WSA 椹卞姩鍏ㄥ叧鎺? 缂栧嚭鏉ョ殑鍐呮牳涔熻捣涓嶆潵
           sed -i '1s/^\xEF\xBB\xBF//; s/\r$//' .config
           head -3 .config
           echo "config lines: $(grep -c '^CONFIG_' .config)"
@@ -124,9 +128,9 @@ jobs:
             grep -q '^CONFIG_KSU=y' .config || { echo "::error::CONFIG_KSU missing"; exit 1; }
           fi
 
-      # drivers/kernelsu 里 #include "objsec.h" 需要 security/selinux/flask.h,
-      # 但那个头是 security/ 编译时才生成的, 而 drivers/ 在 make 里可能先跑到.
-      # 所以先不带 KSU 编一遍把 flask.h 生成出来, 再打开 KSU 增量重编.
+      # drivers/kernelsu 閲?#include "objsec.h" 闇€瑕?security/selinux/flask.h,
+      # 浣嗛偅涓ご鏄?security/ 缂栬瘧鏃舵墠鐢熸垚鐨? 鑰?drivers/ 鍦?make 閲屽彲鑳藉厛璺戝埌.
+      # 鎵€浠ュ厛涓嶅甫 KSU 缂栦竴閬嶆妸 flask.h 鐢熸垚鍑烘潵, 鍐嶆墦寮€ KSU 澧為噺閲嶇紪.
       - name: Build bzImage
         run: |
           cd src
