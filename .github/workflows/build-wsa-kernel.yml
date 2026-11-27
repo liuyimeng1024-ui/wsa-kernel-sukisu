@@ -104,6 +104,11 @@ jobs:
           # 再拼 -g<sha>-dirty, 版本串超过 64 字符直接编译失败
           rm -rf .git
           cp ../wsa-kernel/wsa.config .config
+          # 必须清掉 BOM 和 CRLF: 否则 kconfig 每行都报 unexpected data,
+          # 所有符号变成 NEW, 默认值把 SELinux/WSA 驱动全关掉, 编出来的内核也起不来
+          sed -i '1s/^\xEF\xBB\xBF//; s/\r$//' .config
+          head -3 .config
+          echo "config lines: $(grep -c '^CONFIG_' .config)"
           ./scripts/config --file .config \
             -e KSU -e KSU_MANUAL_SU -e KSU_X86_PATCH_SYSCALL_DISPATCHER \
             -e KPROBES -e KRETPROBES -e EXT4_FS -e MODULES -e KALLSYMS || true
