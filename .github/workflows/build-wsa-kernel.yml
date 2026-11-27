@@ -63,7 +63,7 @@ jobs:
 
       # 必须在写 .config 之前集成, 否则 Kconfig 里还没有 KSU 这个符号
       - name: Integrate SukiSU Nova
-        if: ${{ inputs.ksu_enabled }}
+        if: inputs.ksu_enabled
         run: |
           cd src
           set +e
@@ -85,20 +85,10 @@ jobs:
 
       # 5.10 的 tracepoint 宏没有 register_trace_prio_* 变体, 换成普通版
       - name: Patch SukiSU for 5.10
-        if: ${{ inputs.ksu_enabled }}
+        if: inputs.ksu_enabled
         run: |
           cd src
-          python3 - <<'EOF'
-          p = 'drivers/kernelsu/hook/syscall_hook_manager.c'
-          s = open(p).read()
-          old = 'register_trace_prio_sys_enter(ksu_sys_enter_handler, NULL, INT_MIN)'
-          new = 'register_trace_sys_enter(ksu_sys_enter_handler, NULL)'
-          if old in s:
-              open(p, 'w').write(s.replace(old, new))
-              print('patched')
-          else:
-              print('pattern not found')
-          EOF
+          python3 -c 'p="drivers/kernelsu/hook/syscall_hook_manager.c"; s=open(p).read(); o="register_trace_prio_sys_enter(ksu_sys_enter_handler, NULL, INT_MIN)"; n="register_trace_sys_enter(ksu_sys_enter_handler, NULL)"; print("patched" if o in s else "pattern not found"); open(p,"w").write(s.replace(o,n))'
           grep -n 'register_trace' drivers/kernelsu/hook/syscall_hook_manager.c
 
       - name: Apply config
@@ -148,19 +138,10 @@ jobs:
 
           if [ "${{ inputs.ksu_enabled }}" = "true" ]; then
             echo "=== bootstrap build (KSU off)"
-            python3 - <<'EOF'
-            p = 'drivers/Makefile'
-            s = open(p).read()
-            open(p, 'w').write(s.replace('obj-$(CONFIG_KSU) += kernelsu/', '# BOOTSTRAP-DISABLED obj-$(CONFIG_KSU) += kernelsu/'))
-            EOF
+            python3 -c 'p="drivers/Makefile"; s=open(p).read(); open(p,"w").write(s.replace("obj-$(CONFIG_KSU) += kernelsu/","# BOOTSTRAP-DISABLED obj-$(CONFIG_KSU) += kernelsu/"))'
             $MAKE bzImage
-
             echo "=== final build (KSU on)"
-            python3 - <<'EOF'
-            p = 'drivers/Makefile'
-            s = open(p).read()
-            open(p, 'w').write(s.replace('# BOOTSTRAP-DISABLED obj-$(CONFIG_KSU) += kernelsu/', 'obj-$(CONFIG_KSU) += kernelsu/'))
-            EOF
+            python3 -c 'p="drivers/Makefile"; s=open(p).read(); open(p,"w").write(s.replace("# BOOTSTRAP-DISABLED obj-$(CONFIG_KSU) += kernelsu/","obj-$(CONFIG_KSU) += kernelsu/"))'
             grep -n kernelsu drivers/Makefile
             $MAKE bzImage
           else
@@ -186,6 +167,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wsa-kernel-${{ inputs.ksu_enabled == true && 'sukisu' || 'baseline' }}-5.10.117
+          name: wsa-kernel-build-5.10.117
           path: out/
           if-no-files-found: error
