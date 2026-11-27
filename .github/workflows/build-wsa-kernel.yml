@@ -86,11 +86,14 @@ jobs:
           rm -rf .git
           cp ../wsa-kernel/wsa.config .config
           ./scripts/config --file .config \
-            -e KSU -e KSU_MANUAL_SU \
+            -e KSU -e KSU_MANUAL_SU -e KSU_X86_PATCH_SYSCALL_DISPATCHER \
             -e KPROBES -e KRETPROBES -e EXT4_FS -e MODULES -e KALLSYMS || true
           # 兜底: 直接写进 .config, 不依赖 scripts/config 的符号解析
           grep -q '^CONFIG_KSU=' .config || echo 'CONFIG_KSU=y' >> .config
           grep -q '^CONFIG_KSU_MANUAL_SU=' .config || echo 'CONFIG_KSU_MANUAL_SU=y' >> .config
+          # x86_64 上没有 X86_FEATURE_INDIRECT_SAFE 会直接 #error, 必须开这个运行时补丁选项
+          grep -q '^CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=' .config || \
+            echo 'CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=y' >> .config
           ./scripts/config --file .config \
             -d LTO_CLANG -d LTO_CLANG_THIN -d LTO_CLANG_FULL \
             -d CFI_CLANG -d CFI_PERMISSIVE -d DEBUG_INFO -d DEBUG_INFO_BTF || true
