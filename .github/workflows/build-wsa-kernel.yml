@@ -1,6 +1,6 @@
 name: build-wsa-sukisu
 
-# 编译一个内置 SukiSU Nova 的 WSA (Windows Subsystem for Android) x86_64 内核
+# 编译 WSA (Windows Subsystem for Android) 的 x86_64 内核, 可选内置 SukiSU Nova
 # 源: microsoft/WSA-Linux-Kernel 标签 android-lts/latte/5.10.117.2
 #     == 目标机器 WSA 2211.40000.10.0 的 5.10.117-windows-subsystem-for-android-20220906
 on:
@@ -14,6 +14,10 @@ on:
         description: "SukiSU Nova branch (main = kprobes hook)"
         default: "main"
         required: true
+      ksu_enabled:
+        description: "integrate SukiSU (false = baseline build, for A/B test)"
+        type: boolean
+        default: true
       toolchain:
         description: "compiler"
         type: choice
@@ -59,6 +63,7 @@ jobs:
 
       # 必须在写 .config 之前集成, 否则 Kconfig 里还没有 KSU 这个符号
       - name: Integrate SukiSU Nova
+        if: ${{ inputs.ksu_enabled }}
         run: |
           cd src
           set +e
@@ -80,20 +85,19 @@ jobs:
 
       # 5.10 的 tracepoint 宏没有 register_trace_prio_* 变体, 换成普通版
       - name: Patch SukiSU for 5.10
+        if: ${{ inputs.ksu_enabled }}
         run: |
           cd src
           python3 - <<'EOF'
-          import sys
           p = 'drivers/kernelsu/hook/syscall_hook_manager.c'
           s = open(p).read()
           old = 'register_trace_prio_sys_enter(ksu_sys_enter_handler, NULL, INT_MIN)'
           new = 'register_trace_sys_enter(ksu_sys_enter_handler, NULL)'
           if old in s:
-              s = s.replace(old, new)
-              open(p, 'w').write(s)
-              print('patched:', old, '->', new)
+              open(p, 'w').write(s.replace(old, new))
+              print('patched')
           else:
-              print('pattern not found, nothing to patch')
+              print('pattern not found')
           EOF
           grep -n 'register_trace' drivers/kernelsu/hook/syscall_hook_manager.c
 
@@ -109,26 +113,30 @@ jobs:
           sed -i '1s/^\xEF\xBB\xBF//; s/\r$//' .config
           head -3 .config
           echo "config lines: $(grep -c '^CONFIG_' .config)"
-          ./scripts/config --file .config \
-            -e KSU -e KSU_MANUAL_SU -e KSU_X86_PATCH_SYSCALL_DISPATCHER \
-            -e KPROBES -e KRETPROBES -e EXT4_FS -e MODULES -e KALLSYMS || true
-          # 兜底: 直接写进 .config, 不依赖 scripts/config 的符号解析
-          grep -q '^CONFIG_KSU=' .config || echo 'CONFIG_KSU=y' >> .config
-          grep -q '^CONFIG_KSU_MANUAL_SU=' .config || echo 'CONFIG_KSU_MANUAL_SU=y' >> .config
-          # x86_64 上没有 X86_FEATURE_INDIRECT_SAFE 会直接 #error, 必须开这个运行时补丁选项
-          grep -q '^CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=' .config || \
-            echo 'CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=y' >> .config
+
+          if [ "${{ inputs.ksu_enabled }}" = "true" ]; then
+            ./scripts/config --file .config \
+              -e KSU -e KSU_MANUAL_SU -e KSU_X86_PATCH_SYSCALL_DISPATCHER \
+              -e KPROBES -e KRETPROBES -e EXT4_FS -e MODULES -e KALLSYMS || true
+            grep -q '^CONFIG_KSU=' .config || echo 'CONFIG_KSU=y' >> .config
+            grep -q '^CONFIG_KSU_MANUAL_SU=' .config || echo 'CONFIG_KSU_MANUAL_SU=y' >> .config
+            grep -q '^CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=' .config || \
+              echo 'CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=y' >> .config
+          fi
+
           ./scripts/config --file .config \
             -d LTO_CLANG -d LTO_CLANG_THIN -d LTO_CLANG_FULL \
             -d CFI_CLANG -d CFI_PERMISSIVE -d DEBUG_INFO -d DEBUG_INFO_BTF || true
           yes "" | make ARCH=x86_64 olddefconfig
           echo "--- key configs"
-          grep -E '^CONFIG_(KSU|KSU_MANUAL_SU|KPROBES|KRETPROBES|EXT4_FS)=' .config
-          grep -q '^CONFIG_KSU=y' .config || { echo "::error::CONFIG_KSU missing"; exit 1; }
+          grep -E '^CONFIG_(KSU|KSU_MANUAL_SU|KSU_X86_PATCH_SYSCALL_DISPATCHER|KPROBES|KRETPROBES|EXT4_FS)=' .config || true
+          if [ "${{ inputs.ksu_enabled }}" = "true" ]; then
+            grep -q '^CONFIG_KSU=y' .config || { echo "::error::CONFIG_KSU missing"; exit 1; }
+          fi
 
       # drivers/kernelsu 里 #include "objsec.h" 需要 security/selinux/flask.h,
       # 但那个头是 security/ 编译时才生成的, 而 drivers/ 在 make 里可能先跑到.
-      # 所以先不带 KSU 编一遍把 flask.h 等生成出来, 再打开 KSU 增量重编.
+      # 所以先不带 KSU 编一遍把 flask.h 生成出来, 再打开 KSU 增量重编.
       - name: Build bzImage
         run: |
           cd src
@@ -136,28 +144,30 @@ jobs:
           MAKE="make ARCH=x86_64 LLVM=1 -j$JOBS"
           if [ "${{ inputs.toolchain }}" = "gcc" ]; then MAKE="make ARCH=x86_64 -j$JOBS"; fi
 
-          # 先把 config 同步好, 避免 make 中途再进交互式 kconfig
           $MAKE syncconfig </dev/null || true
-          grep -q '^CONFIG_KSU=y' .config || echo 'CONFIG_KSU=y' >> .config
 
-          echo "=== bootstrap build (KSU off, 生成 flask.h / av_permissions.h)"
-          python3 - <<'EOF'
-          p = 'drivers/Makefile'
-          s = open(p).read()
-          s = s.replace('obj-$(CONFIG_KSU) += kernelsu/', '# BOOTSTRAP-DISABLED obj-$(CONFIG_KSU) += kernelsu/')
-          open(p, 'w').write(s)
-          EOF
-          $MAKE bzImage
+          if [ "${{ inputs.ksu_enabled }}" = "true" ]; then
+            echo "=== bootstrap build (KSU off)"
+            python3 - <<'EOF'
+            p = 'drivers/Makefile'
+            s = open(p).read()
+            open(p, 'w').write(s.replace('obj-$(CONFIG_KSU) += kernelsu/', '# BOOTSTRAP-DISABLED obj-$(CONFIG_KSU) += kernelsu/'))
+            EOF
+            $MAKE bzImage
 
-          echo "=== final build (KSU on)"
-          python3 - <<'EOF'
-          p = 'drivers/Makefile'
-          s = open(p).read()
-          s = s.replace('# BOOTSTRAP-DISABLED obj-$(CONFIG_KSU) += kernelsu/', 'obj-$(CONFIG_KSU) += kernelsu/')
-          open(p, 'w').write(s)
-          EOF
-          grep -n kernelsu drivers/Makefile
-          $MAKE bzImage
+            echo "=== final build (KSU on)"
+            python3 - <<'EOF'
+            p = 'drivers/Makefile'
+            s = open(p).read()
+            open(p, 'w').write(s.replace('# BOOTSTRAP-DISABLED obj-$(CONFIG_KSU) += kernelsu/', 'obj-$(CONFIG_KSU) += kernelsu/'))
+            EOF
+            grep -n kernelsu drivers/Makefile
+            $MAKE bzImage
+          else
+            echo "=== baseline build (no KSU)"
+            $MAKE bzImage
+          fi
+
           echo "kernel.release = $(cat include/config/kernel.release)"
           ls -l arch/x86/boot/bzImage
 
@@ -167,14 +177,15 @@ jobs:
           cp src/arch/x86/boot/bzImage out/kernel
           cp src/.config out/kernel.config.txt
           cat src/include/config/kernel.release > out/kernel.release.txt
-          printf 'tag=%s\ntoolchain=%s\nsukisu=%s\n' \
-            "${{ inputs.wsa_tag }}" "${{ inputs.toolchain }}" "${{ inputs.sukisu_branch }}" > out/BUILD.txt
+          printf 'tag=%s\ntoolchain=%s\nsukisu=%s\nksu=%s\n' \
+            "${{ inputs.wsa_tag }}" "${{ inputs.toolchain }}" \
+            "${{ inputs.sukisu_branch }}" "${{ inputs.ksu_enabled }}" > out/BUILD.txt
           sha256sum out/kernel | tee out/kernel.sha256
           file out/kernel || true
           ls -l out
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wsa-kernel-sukisu-5.10.117
+          name: wsa-kernel-${{ inputs.ksu_enabled == true && 'sukisu' || 'baseline' }}-5.10.117
           path: out/
           if-no-files-found: error
