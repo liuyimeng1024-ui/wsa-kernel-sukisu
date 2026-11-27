@@ -78,6 +78,25 @@ jobs:
           ls -l drivers/kernelsu/Kconfig
           grep -n kernelsu drivers/Makefile drivers/Kconfig
 
+      # 5.10 的 tracepoint 宏没有 register_trace_prio_* 变体, 换成普通版
+      - name: Patch SukiSU for 5.10
+        run: |
+          cd src
+          python3 - <<'EOF'
+          import sys
+          p = 'drivers/kernelsu/hook/syscall_hook_manager.c'
+          s = open(p).read()
+          old = 'register_trace_prio_sys_enter(ksu_sys_enter_handler, NULL, INT_MIN)'
+          new = 'register_trace_sys_enter(ksu_sys_enter_handler, NULL)'
+          if old in s:
+              s = s.replace(old, new)
+              open(p, 'w').write(s)
+              print('patched:', old, '->', new)
+          else:
+              print('pattern not found, nothing to patch')
+          EOF
+          grep -n 'register_trace' drivers/kernelsu/hook/syscall_hook_manager.c
+
       - name: Apply config
         run: |
           cd src
@@ -107,9 +126,13 @@ jobs:
         run: |
           cd src
           JOBS=$(nproc)
+          # 先单独编 security/, 让 genheaders 生成 security/selinux/flask.h;
+          # 否则 drivers/kernelsu 里的 SELinux 头文件会找不到 flask.h
           if [ "${{ inputs.toolchain }}" = "clang" ]; then
+            make ARCH=x86_64 LLVM=1 -j"$JOBS" security/ || true
             make ARCH=x86_64 LLVM=1 -j"$JOBS" bzImage
           else
+            make ARCH=x86_64 -j"$JOBS" security/ || true
             make ARCH=x86_64 -j"$JOBS" bzImage
           fi
           echo "kernel.release = $(cat include/config/kernel.release)"
